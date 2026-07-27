@@ -195,41 +195,18 @@ impl ContinuousCDF<f64, f64> for Gamma {
             return self.max();
         };
 
-        // Bracket the quantile so that `cdf(low) <= p <= cdf(high)`.
-        let mut high = 2.0;
-        let mut low = 1.0;
-        while self.cdf(low) > p {
-            low /= 2.0;
-        }
-        while self.cdf(high) < p {
-            high *= 2.0;
-        }
-
-        // Safeguarded Newton–Raphson (cf. Numerical Recipes' `rtsafe`): keep the
-        // bracket `[low, high]` as an invariant, taking a bisection step whenever a
-        // Newton step is non-finite or would leave the bracket. Without this guard the
-        // quantile of a shape < 1 distribution, which lies extremely close to 0, makes
-        // the first Newton step overshoot below the support (where `pdf == 0`); the
-        // iteration then diverges to NaN (#361, #373).
-        const MAX_ITERATIONS: usize = 100;
-        let mut x = (high + low) / 2.0;
-        for _ in 0..MAX_ITERATIONS {
-            let value = self.cdf(x);
-            if value >= p {
-                high = x;
-            } else {
-                low = x;
-            }
-            let mut next = x - (value - p) / self.pdf(x);
-            if !next.is_finite() || next <= low || next >= high {
-                next = (high + low) / 2.0;
-            }
-            if prec::convergence(&mut x, next) {
-                break;
-            }
-        }
-
-        x
+        // Shared with Chi and InverseGamma: the same safeguarded Newton search
+        // introduced here in #382, which keeps the bracket as an invariant so a
+        // shape < 1 quantile sitting against zero cannot diverge to NaN (#361,
+        // #373). It converges on the *relative* step, where the loop this
+        // replaces used `prec::convergence`'s 1e-9 absolute floor and so stopped
+        // at the bracket artifact whenever the quantile was smaller than that.
+        super::internal::newton_raphson_quantile(
+            p,
+            |x| self.cdf(x),
+            |x| self.sf(x),
+            |x| self.pdf(x),
+        )
     }
 }
 
@@ -725,8 +702,7 @@ mod tests {
     #[test]
     fn test_inverse_cdf_round_trip_and_monotone() {
         // cdf(inverse_cdf(p)) == p and inverse_cdf strictly increasing in p, across shapes
-        // spanning the previously-broken region. (Sub-1e-9 quantiles are limited by the
-        // shared convergence tolerance and are only checked for finiteness above.)
+        // spanning the previously-broken region.
         for shape in [0.3, 0.5, 0.8, 1.0, 2.5, 10.0] {
             for rate in [0.5, 1.0, 2.0] {
                 let g = create_ok(shape, rate);
@@ -739,6 +715,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Quantiles smaller than the 1e-9 absolute floor folded into
+    /// `prec::convergence`, which the Newton loop here used as its stopping test.
+    /// Every one of these returned 9.313225746154785e-10 — the bracket the search
+    /// happened to be sitting on when the first step landed within 1e-9 of the
+    /// previous iterate. Reference values are from mpmath at 60 digits.
+    #[test]
+    fn test_inverse_cdf_quantile_below_absolute_tolerance() {
+        // an ordinary probability, not a tail: the median of Gamma(0.01, 1)
+        let g = create_ok(0.01, 1.0);
+        prec::assert_relative_eq!(
+            g.inverse_cdf(0.5),
+            4.4655350189103487e-31,
+            epsilon = 0.0,
+            max_relative = 1e-13
+        );
+        prec::assert_relative_eq!(
+            g.inverse_cdf(0.25),
+            3.5226859973137457e-61,
+            epsilon = 0.0,
+            max_relative = 1e-13
+        );
+        prec::assert_relative_eq!(
+            create_ok(0.5, 1.0).inverse_cdf(1e-100),
+            7.8539816339744831e-201,
+            epsilon = 0.0,
+            max_relative = 1e-13
+        );
+        // Gamma(1, 1) is the standard exponential, quantile -ln(1 - p)
+        prec::assert_relative_eq!(
+            create_ok(1.0, 1.0).inverse_cdf(1e-300),
+            1e-300,
+            epsilon = 0.0,
+            max_relative = 1e-13
+        );
+        // and the delegating families inherit the same solver
+        prec::assert_relative_eq!(
+            ChiSquared::new(1.0).unwrap().inverse_cdf(1e-12),
+            1.5707963267948966e-24,
+            epsilon = 0.0,
+            max_relative = 1e-13
+        );
+        prec::assert_relative_eq!(
+            Erlang::new(1, 1.0).unwrap().inverse_cdf(1e-300),
+            1e-300,
+            epsilon = 0.0,
+            max_relative = 1e-13
+        );
     }
 
     #[test]

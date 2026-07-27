@@ -73,14 +73,6 @@ pub fn almost_eq(a: f64, b: f64, acc: f64) -> bool {
     a.abs_diff_eq(&b, acc)
 }
 
-/// Compares if two floats are close via `prec::relative_eq!`
-/// Updates first argument to value of second argument
-pub(crate) fn convergence(x: &mut f64, x_new: f64) -> bool {
-    let res = relative_eq!(*x, x_new);
-    *x = x_new;
-    res
-}
-
 macro_rules! redefine_one_opt_approx_macro {
     (
         $approx_macro:ident,

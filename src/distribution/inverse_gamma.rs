@@ -564,6 +564,33 @@ mod tests {
         }
     }
 
+    /// The bracket used to be grown while `cdf(high) < p`, but this cdf reaches
+    /// exactly 1.0 well inside the representable range — for shape one at about
+    /// `1e8 * 2^53` — so the search closed below a root still far above and
+    /// clamped to the top of its own bracket. References from mpmath (dps=60);
+    /// the probabilities are the last few f64 values below one.
+    #[test]
+    fn test_inverse_cdf_upper_tail_where_cdf_saturates() {
+        let cases: &[(f64, f64, f64, f64)] = &[
+            // InverseGamma(1, 1e8) returned 6.0446290980731459e23 here, 33% low
+            (1.0, 1e8, 1.0 - 1.1102230246251565e-16, 9.007199254740992e23),
+            (1.0, 1e8, 1.0 - 2.220446049250313e-16, 4.5035996273704953e23),
+            (1.0, 1.0, 1.0 - 1.1102230246251565e-16, 9.007199254740991e15),
+            (1.0, 400.0, 1.0 - 1.1102230246251565e-16, 3.6028797018963968e18),
+            (2.0, 1.0, 1.0 - 1.1102230246251565e-16, 67108863.666666664),
+            (0.5, 0.5, 1.0 - 1.1102230246251565e-16, 5.164873193977109e31),
+            (0.5, 0.5, 1.0 - 1e-15, 6.376386659230998e29),
+        ];
+        for &(a, b, p, expected) in cases {
+            let q = InverseGamma::new(a, b).unwrap().inverse_cdf(p);
+            let relerr = ((q - expected) / expected).abs();
+            assert!(
+                relerr <= 1e-14,
+                "InverseGamma({a}, {b}).inverse_cdf({p}) = {q}, want {expected} (relerr {relerr:e})"
+            );
+        }
+    }
+
     #[test]
     fn test_inverse_cdf_p0_p1() {
         let d = create_ok(1.0, 1.0);

@@ -57,26 +57,37 @@ pub fn newton_raphson_quantile(
     sf: impl Fn(f64) -> f64,
     pdf: impl Fn(f64) -> f64,
 ) -> f64 {
-    // Bracket the quantile within a factor of two, `cdf(low) <= p <= cdf(high)`,
-    // by walking a unit interval out toward it. Moving *both* ends keeps the
-    // bracket tight when the quantile is far from 1 (deep in either tail), so the
-    // Newton phase starts close and converges in a handful of steps rather than
-    // bisecting the whole span.
-    let mut low = 1.0;
-    let mut high = 2.0;
-    while cdf(low) > p {
-        high = low;
-        low /= 2.0;
-    }
-    while cdf(high) < p {
-        low = high;
-        high *= 2.0;
-    }
-
     // Solve `sf(x) = 1 - p` in the upper half and `cdf(x) = p` otherwise; either
     // way the residual is increasing in `x` with derivative `pdf(x)`.
     let upper = p > 0.5;
     let target = if upper { 1.0 - p } else { p };
+
+    // Is `x` still short of the quantile? Tested with whichever of `cdf`/`sf` is
+    // well conditioned on this side — the same one the Newton phase inverts.
+    // Testing `cdf(x) < p` in the upper tail instead goes false as soon as `cdf`
+    // saturates to one, closing the bracket below a root that is still far above.
+    let below_root = |x: f64| {
+        if upper {
+            sf(x) > target
+        } else {
+            cdf(x) < target
+        }
+    };
+
+    // Bracket the quantile within a factor of two by walking a unit interval out
+    // toward it. Moving *both* ends keeps the bracket tight when the quantile is
+    // far from 1 (deep in either tail), so the Newton phase starts close and
+    // converges in a handful of steps rather than bisecting the whole span.
+    let mut low = 1.0;
+    let mut high = 2.0;
+    while low > f64::MIN_POSITIVE && !below_root(low) {
+        high = low;
+        low /= 2.0;
+    }
+    while high < f64::MAX / 2.0 && below_root(high) {
+        low = high;
+        high *= 2.0;
+    }
 
     // A *relative* accuracy target: quantiles span many orders of magnitude, so
     // an absolute tolerance (as in `prec::convergence`) is meaningless deep in a
@@ -574,6 +585,44 @@ mod test {
                 assert!(
                     (got - want).abs() <= 1e-12 * want,
                     "Exp({lambda}).inverse_cdf({p}) = {got}, want {want}"
+                );
+            }
+        }
+    }
+
+    /// A cdf that saturates to one must not be what decides the bracket. This
+    /// uses the inverse gamma's shape-one law, `cdf(x) = exp(-b/x)`, whose
+    /// quantile `-b / ln(p)` is closed-form: once `b/x` drops below an ulp of
+    /// one, `exp(-b/x)` rounds to exactly `1.0`, so a bracket grown while
+    /// `cdf(high) < p` stops short of a root still far above it — the shape-one
+    /// case bottoms out around `9e23`, which is where `InverseGamma(1, 1e8)`
+    /// returned `6.04e23`. Growing it while `sf(high) > 1 - p` instead keeps the
+    /// test in the quantity that still has resolution there.
+    #[cfg(feature = "std")]
+    #[test]
+    fn test_newton_raphson_quantile_saturating_cdf() {
+        use super::newton_raphson_quantile;
+        for b in [1.0f64, 400.0, 1e4, 1e8] {
+            let cdf = |x: f64| (-b / x).exp();
+            let sf = |x: f64| -(-b / x).exp_m1();
+            let pdf = |x: f64| b / (x * x) * (-b / x).exp();
+            // the last few representable probabilities below one, where `cdf` has
+            // already saturated, plus ordinary ones as a control
+            for p in [
+                0.25,
+                0.75,
+                1.0 - 1e-9,
+                1.0 - 1e-13,
+                1.0 - 2.220446049250313e-16,
+                1.0 - 1.1102230246251565e-16,
+            ] {
+                let got = newton_raphson_quantile(p, cdf, sf, pdf);
+                // -b / ln(p), evaluated through ln_1p so that p near one keeps
+                // every bit of 1 - p
+                let want = -b / (-(1.0 - p)).ln_1p();
+                assert!(
+                    (got - want).abs() <= 1e-12 * want,
+                    "b={b} p={p}: got {got}, want {want}"
                 );
             }
         }
